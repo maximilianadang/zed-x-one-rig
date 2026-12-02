@@ -5,6 +5,8 @@
 #include <boost/beast/websocket.hpp>
 
 #include <rclcpp/rclcpp.hpp>
+#include <rcl_interfaces/srv/get_parameters.hpp>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 
@@ -208,6 +210,42 @@ public:
   explicit GatewayNode(std::shared_ptr<LatestFrames> frames)
   : Node("zed_web_gateway"), frames_(std::move(frames))
   {
+    optics_client_ = create_client<rcl_interfaces::srv::GetParameters>(
+      "/zed/zed_node/get_parameters");
+    optics_timer_ = create_wall_timer(2s, [this]() {poll_optics();});
+    optics_diagnostics_ = create_subscription<diagnostic_msgs::msg::DiagnosticArray>(
+      "/diagnostics", 10, [this](diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr message) {
+        std::ostringstream values;
+        for (const auto & status : message->status) {
+          if (status.name.find("zed_node") == std::string::npos) {continue;}
+          for (const auto & item : status.values) {
+            std::string key;
+            if (item.key == "Exposure time (us)") {key = "actual_exposure_us";}
+            else if (item.key == "Analog gain (mDB)") {key = "actual_analog_gain";}
+            else if (item.key == "Digital gain") {key = "actual_digital_gain";}
+            if (!key.empty() && !item.value.empty() &&
+              item.value.find_first_not_of("0123456789") == std::string::npos) {
+              values << "OPTICS_" << key << '=' << item.value << '\n';
+            }
+          }
+        }
+        if (!values.str().empty()) {
+          std::lock_guard<std::mutex> lock(optics_mutex_);
+          optics_actual_ = values.str();
+          optics_actual_updated_ = std::chrono::steady_clock::now();
+        }
+      });
+  }
+
+  std::string optics_status()
+  {
+    std::lock_guard<std::mutex> lock(optics_mutex_);
+    if (std::chrono::steady_clock::now() - optics_updated_ > 10s) {
+      return "OPTICS_STATE=unavailable\n";
+    }
+    const auto actual = std::chrono::steady_clock::now() - optics_actual_updated_ < 5s
+      ? optics_actual_ : std::string{};
+    return "OPTICS_STATE=configured\n" + optics_values_ + actual;
   }
 
   void activate(const StreamId stream)
@@ -413,6 +451,65 @@ public:
   }
 
 private:
+  using OpticsClient = rclcpp::Client<rcl_interfaces::srv::GetParameters>;
+  OpticsClient::SharedPtr optics_client_;
+  rclcpp::TimerBase::SharedPtr optics_timer_;
+  std::optional<OpticsClient::FutureAndRequestId> optics_pending_;
+  std::chrono::steady_clock::time_point optics_requested_{};
+  std::chrono::steady_clock::time_point optics_updated_{};
+  std::mutex optics_mutex_;
+  std::string optics_values_;
+  rclcpp::Subscription<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr optics_diagnostics_;
+  std::chrono::steady_clock::time_point optics_actual_updated_{};
+  std::string optics_actual_;
+  const std::vector<std::string> optics_names_ = {
+    "video.auto_exposure_gain", "video.exposure_time",
+    "video.auto_exposure_time_range_min", "video.auto_exposure_time_range_max",
+    "video.exposure_compensation", "video.analog_gain", "video.digital_gain",
+    "video.auto_analog_gain_range_min", "video.auto_analog_gain_range_max",
+    "video.auto_digital_gain_range_min", "video.auto_digital_gain_range_max",
+    "general.grab_frame_rate"};
+
+  void poll_optics()
+  {
+    const auto now = std::chrono::steady_clock::now();
+    if (optics_pending_) {
+      if (optics_pending_->wait_for(0s) != std::future_status::ready) {
+        if (now - optics_requested_ > 8s) {
+          optics_client_->remove_pending_request(optics_pending_->request_id);
+          optics_pending_.reset();
+        }
+        return;
+      }
+      const auto response = optics_pending_->get();
+      optics_pending_.reset();
+      std::ostringstream values;
+      if (response->values.size() == optics_names_.size()) {
+        for (std::size_t i = 0; i < optics_names_.size(); ++i) {
+          const auto & value = response->values[i];
+          if (value.type < 1 || value.type > 3) {continue;}
+          values << "OPTICS_" << optics_names_[i].substr(optics_names_[i].find('.') + 1) << '=';
+          if (value.type == 1) {values << (value.bool_value ? "true" : "false");}
+          else if (value.type == 2) {values << value.integer_value;}
+          else {values << value.double_value;}
+          values << '\n';
+        }
+        std::lock_guard<std::mutex> lock(optics_mutex_);
+        optics_values_ = values.str();
+        optics_updated_ = now;
+      }
+    }
+    if (!optics_client_->service_is_ready()) {
+      std::lock_guard<std::mutex> lock(optics_mutex_);
+      optics_updated_ = {};
+      return;
+    }
+    auto request = std::make_shared<rcl_interfaces::srv::GetParameters::Request>();
+    request->names = optics_names_;
+    optics_requested_ = now;
+    optics_pending_.emplace(optics_client_->async_send_request(request));
+  }
+
   std::shared_ptr<LatestFrames> frames_;
   std::mutex subscription_mutex_;
   std::map<StreamId, std::size_t> clients_;
@@ -990,8 +1087,9 @@ private:
       if (mode != parameters.end() && mode->second == "replay") {
         return command_response(request, replay_command({"status", "--machine"}, 8s));
       }
-      return command_response(
-        request, field_command({"status", "--machine", "--fast"}, 8s));
+      auto result = field_command({"status", "--machine", "--fast"}, 8s);
+      result.output += "\n" + node_->optics_status();
+      return command_response(request, result);
     }
     if (request.method() == http::verb::get && path == "/api/v1/datasets") {
       return command_response(
@@ -1020,13 +1118,36 @@ private:
       release_controller(*controller);
       return text_response(request, http::status::ok, "CONTROLLER=RELEASED\n");
     }
+    // Serialize ownership changes with commands, and validate ownership only
+    // after locking: a queued request from an old controller must not execute.
+    std::unique_lock<std::mutex> control_lock(control_mutex_, std::try_to_lock);
+    if (!control_lock.owns_lock()) {
+      return text_response(request, http::status::conflict, "A rig command is in progress; try again when it finishes\n");
+    }
+    if (path == "/api/v1/lease/takeover") {
+      if (!controller) {
+        return text_response(request, http::status::bad_request, "Invalid controller identity\n");
+      }
+      const auto state = field_command({"status", "--machine", "--fast"}, 8s);
+      // Fail closed on recording, stale recording state, or unknown status.
+      if (state.exit_code != 0 ||
+        state.output.find("STATE=VIEWING\n") == std::string::npos ||
+        state.output.find("RECORDING_PATH=\n") == std::string::npos)
+      {
+        return text_response(request, http::status::conflict,
+          "Control takeover requires an idle live session with no recording. Close the controlling viewer or wait for recording to finish.\n");
+      }
+      std::lock_guard<std::mutex> lease_lock(lease_mutex_);
+      controller_id_ = *controller;
+      controller_expires_ = std::chrono::steady_clock::now() + kControllerLeaseDuration;
+      return text_response(request, http::status::ok, "Control transferred to this browser\n");
+    }
     if (!controller || !holds_controller(*controller)) {
       return text_response(
         request, http::status::locked,
         "Control lease required; another viewer may currently be the controller\n");
     }
 
-    std::lock_guard<std::mutex> control_lock(control_mutex_);
     if (path == "/api/v1/live/record-start") {
       return command_response(
         request, field_command({"record-start", "--machine"}, 30s));

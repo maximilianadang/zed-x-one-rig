@@ -78,6 +78,10 @@ unit_active() {
   systemctl --user is-active --quiet "$UNIT"
 }
 
+live_frames_ready() {
+  python3 "$ROOT/scripts/check_live_frames.py" --is-ready
+}
+
 source_ros() {
   local session_dds
   session_dds="$(state_value session.dds_profile)"
@@ -96,30 +100,28 @@ reset_ros_cli_daemon() {
 }
 
 show_recent_unit_logs() {
-  local lines="${1:-200}"
+  local lines="${1:-200}" since="${2:-}"
+  local -a filters=("_SYSTEMD_USER_UNIT=$UNIT")
+  [[ -z "$since" ]] || filters+=(--since "$since")
   # User-unit output is stored in the system journal on this Jetson. The
   # --user/-u form reports no journal files here.
-  journalctl "_SYSTEMD_USER_UNIT=$UNIT" -n "$lines" --no-pager
+  journalctl "${filters[@]}" -n "$lines" --no-pager
 }
 
 wait_for_recording_service() {
-  local deadline=$((SECONDS + START_TIMEOUT)) node_info remaining probe_timeout
+  local wait_seconds="${1:-$START_TIMEOUT}"
+  local deadline=$((SECONDS + wait_seconds))
   while ((SECONDS < deadline)); do
     if ! unit_active; then
       echo "The transient live unit stopped before ROS became ready." >&2
       return 1
     fi
-    remaining=$((deadline - SECONDS))
-    probe_timeout=3
-    ((remaining < probe_timeout)) && probe_timeout=$remaining
-    node_info="$(timeout "${probe_timeout}s" ros2 node info --no-daemon \
-      --spin-time 1 /zed/zed_node 2>/dev/null || true)"
-    if grep -Fq "$START_SERVICE: $START_SERVICE_TYPE" <<<"$node_info"; then
+    if live_frames_ready; then
       return 0
     fi
     ((SECONDS < deadline)) && sleep 1
   done
-  echo "Timed out after ${START_TIMEOUT}s waiting for direct discovery of $START_SERVICE" >&2
+  echo "Timed out after ${wait_seconds}s waiting for live stereo/depth frames and calibrated camera info" >&2
   return 1
 }
 
@@ -202,23 +204,7 @@ print_status() {
   node_state=absent
   diag="NOT ACTIVE"
   if [[ "$unit_state" == active ]]; then
-    if $FAST; then
-      # start_session writes the profile only after the ZED service is ready,
-      # and stop_session removes it. This avoids blocking the interactive
-      # controller on a fresh DDS discovery probe every five seconds.
-      if [[ -n "$profile" ]]; then
-        node_state=ready
-      else
-        node_state=starting
-      fi
-    else
-      source_ros >/dev/null
-      if timeout 5s ros2 node list --no-daemon 2>/dev/null | grep -Fxq /zed/zed_node; then
-        node_state=ready
-      else
-        node_state=starting
-      fi
-    fi
+    node_state="$(python3 "$ROOT/scripts/check_live_frames.py" --status)"
   fi
 
   if [[ -n "$path" ]]; then
@@ -229,7 +215,11 @@ print_status() {
       diag=UNKNOWN
     fi
   elif [[ "$unit_state" == active ]]; then
-    state=VIEWING
+    case "$node_state" in
+      ready) state=VIEWING ;;
+      degraded) state=DEGRADED ;;
+      *) state=STARTING ;;
+    esac
   else
     state=STOPPED
   fi
@@ -270,7 +260,7 @@ print_status() {
 start_session() {
   local profile="$ZED_ROS_PROFILE"
   local dds_profile="${ZED_SESSION_DDS_PROFILE_OVERRIDE:-$DDS_PROFILE_DEFAULT}"
-  local active_profile active_dds
+  local active_profile active_dds attempt_started
   while (($#)); do
     case "$1" in
       --profile) profile="${2:-}"; shift ;;
@@ -295,9 +285,21 @@ start_session() {
       die "Active profile is $active_profile, not requested $profile"
     [[ "$active_dds" == "$dds_profile" ]] ||
       die "Active DDS profile is $active_dds, not requested $dds_profile"
-    echo "Transient live session is already active; attaching."
-    print_status
-    return
+    if live_frames_ready; then
+      echo "Transient live session is healthy; attaching."
+      print_status
+      return
+    fi
+    [[ -z "$(state_value recording.path)" ]] ||
+      die "Live session is unhealthy with recording state present; preserve/finalize the recording before recovery"
+    echo "Waiting briefly for the existing idle session to recover before replacing it..."
+    if wait_for_recording_service 15; then
+      echo "Live frames recovered; attaching without a restart."
+      print_status
+      return
+    fi
+    echo "Replacing an unhealthy non-recording live session."
+    systemctl --user stop "$UNIT"
   fi
   if [[ -n "$(state_value recording.path)" ]]; then
     die "Stale recording state exists in $STATE_DIR; inspect it before starting"
@@ -316,6 +318,8 @@ start_session() {
   [[ -w "$OUTPUT_DIR" ]] || die "Output directory is not writable: $OUTPUT_DIR"
 
   echo "Starting transient Jetson live session: $UNIT"
+  attempt_started="@$(date +%s)"
+  rm -f -- "$STATE_DIR/live-frames.json"
   systemd-run --user --unit="$UNIT" --collect \
     --property=KillSignal=SIGINT \
     --property=TimeoutStopSec="${FINALIZE_TIMEOUT}s" \
@@ -324,10 +328,10 @@ start_session() {
     --setenv="CYCLONEDDS_URI=file://$dds_profile" \
     "$ROOT/scripts/start_ros2_virtual_stereo.sh" >/dev/null
 
-  echo "Waiting up to ${START_TIMEOUT}s for direct ZED service discovery..."
+  echo "Waiting up to ${START_TIMEOUT}s for live stereo/depth frames and calibration..."
   if ! wait_for_recording_service; then
-    echo "Recent transient-unit log:" >&2
-    show_recent_unit_logs 80 >&2 || true
+    echo "Log from this launch attempt:" >&2
+    show_recent_unit_logs 40 "$attempt_started" >&2 || true
     systemctl --user stop "$UNIT" 2>/dev/null || true
     return 1
   fi
@@ -455,11 +459,12 @@ record_stop() {
     echo "SVO2 inspection failed; preserved unvalidated file: $temp" >&2
     return 1
   fi
+  # The SDK's virtual serial can differ from the calibration identifier.
+  # Once recording is finalized, validate the file contents, not that identity.
   frames="$(sed -n 's/^Number of Frames :  //p' <<<"$info")"
   if ! grep -q 'SVO Infos : SVO v 2' <<<"$info" ||
      ! grep -q 'Image Size : \[ 1920  x  1200 \]' <<<"$info" ||
      ! grep -q 'Framerate :  15' <<<"$info" ||
-     ! grep -q "ZED Serial Number :  $VIRTUAL_SERIAL" <<<"$info" ||
      ! grep -q 'Compression mode :  "Lossless compression (png)"' <<<"$info" ||
      [[ ! "$frames" =~ ^[1-9][0-9]*$ ]]; then
     write_state last.failed_path "$temp"

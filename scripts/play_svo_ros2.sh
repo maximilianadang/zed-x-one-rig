@@ -70,9 +70,8 @@ zed_ros_require_no_owner
 
 info="$(ZED_SVO_Editor -inf "$SVO" 2>&1)"
 if ! grep -q 'SVO Infos : SVO v 2' <<<"$info" ||
-   ! grep -q "ZED Serial Number :  $VIRTUAL_SERIAL" <<<"$info" ||
    ! grep -q 'Number of Frames :  [1-9]' <<<"$info"; then
-  echo "SVO2 is invalid or is not from virtual serial $VIRTUAL_SERIAL:" >&2
+  echo "SVO2 is invalid or has no indexed frames:" >&2
   printf '%s\n' "$info" >&2
   exit 1
 fi

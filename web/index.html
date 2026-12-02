@@ -3,14 +3,13 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>ZED X One Field View</title>
+    <title>ZED Stereo View</title>
     <link rel="stylesheet" href="/style.css">
   </head>
   <body>
     <header class="topbar">
       <div>
-        <p class="eyebrow">ZED X ONE RIG</p>
-        <h1>Field view</h1>
+        <h1>ZED Stereo View</h1>
       </div>
       <div class="headline-state">
         <span id="connection-pill" class="pill warning">CONNECTING</span>
@@ -86,9 +85,10 @@
         </div>
 
         <div id="live-controls" class="control-group">
+          <button id="take-control" type="button" class="hidden">Take control</button>
           <button id="record-start" class="primary" data-mutation>Start lossless recording</button>
           <button id="record-stop" data-mutation>Stop &amp; validate recording</button>
-          <button id="live-stop" class="danger" data-mutation>Safely stop rig session</button>
+          <button id="live-stop" class="danger" data-mutation>Exit</button>
         </div>
 
         <div id="replay-controls" class="control-group hidden">
@@ -115,12 +115,16 @@
           <button id="replay-stop" class="danger" data-mutation>Stop replay session</button>
         </div>
 
-        <dl id="session-details" class="session-details"></dl>
+        <details class="session-disclosure">
+          <summary>Session details</summary>
+          <dl id="session-details" class="session-details"></dl>
+        </details>
         <pre id="operator-message" class="operator-message" aria-live="polite">Ready.</pre>
       </aside>
     </main>
 
     <footer class="footer">
+      <div class="optics-stat"><strong>Camera settings</strong> <span id="optics-stat" aria-live="polite">Loading…</span></div>
       <div class="stream-stat"><strong>Left</strong><span id="rgb-stat">0 Hz · 0 drops</span></div>
       <div class="stream-stat"><strong>Right</strong><span id="right-stat">0 Hz · 0 drops</span></div>
       <div class="stream-stat"><strong>Depth</strong><span id="depth-stat">0 Hz · 0 drops</span></div>

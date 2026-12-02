@@ -38,7 +38,7 @@ if (token) {
 const elements = Object.fromEntries(
   [
     "connection-pill", "mode-pill", "profile-pill", "recording-banner",
-    "controller-pill",
+    "controller-pill", "optics-stat",
     "record-elapsed", "record-bytes", "record-rate", "rgb-view", "rgb-empty",
     "rgb-health", "rgb-stat", "right-view", "right-empty", "right-health",
     "right-stat", "depth-view", "depth-empty", "depth-health",
@@ -149,7 +149,9 @@ async function api(path, { method = "GET", body = null, quiet = false } = {}) {
   const text = await response.text();
   if (!response.ok) {
     if (!quiet) setMessage(text.trim() || `HTTP ${response.status}`, true);
-    throw new Error(text.trim() || `HTTP ${response.status}`);
+    const error = new Error(text.trim() || `HTTP ${response.status}`);
+    error.status = response.status;
+    throw error;
   }
   return text;
 }
@@ -745,10 +747,39 @@ function escapeHtml(value) {
   return node.innerHTML;
 }
 
+function renderOptics(values) {
+  const label = elements["optics-stat"];
+  label.title = "";
+  if (mode === "replay") {
+    label.textContent = "Exposure — · Replay";
+    return;
+  }
+  if (values.OPTICS_STATE !== "configured" || values.STATE === "STOPPED") {
+    label.textContent = "Exposure —";
+    return;
+  }
+  const number = (key, scale = 1) => {
+    const raw = values[`OPTICS_${key}`];
+    return raw !== undefined && raw !== "" && Number.isFinite(Number(raw))
+      ? Number((Number(raw) / scale).toFixed(3)).toString() : "—";
+  };
+  const auto = values.OPTICS_auto_exposure_gain;
+  if (auto !== "true" && auto !== "false") {
+    label.textContent = "Exposure —";
+    return;
+  }
+  const parts = [`Exposure ${number("actual_exposure_us", 1000)} ms`, auto === "true" ? "Auto" : "Manual"];
+  if (values.OPTICS_actual_analog_gain) parts.push(`Gain ${number("actual_analog_gain", 1000)} dB`);
+  if (values.OPTICS_actual_digital_gain) parts.push(`Digital ${number("actual_digital_gain")}×`);
+  parts.push(`${number("grab_frame_rate")} FPS`);
+  label.textContent = parts.join(" · ");
+}
+
 async function refreshStatus() {
   try {
     status = parseMachine(await api(`/api/v1/status?mode=${mode}`, { quiet: true }));
     renderDetails(status);
+    renderOptics(status);
     elements["control-state"].textContent = status.STATE || "UNKNOWN";
     elements["mode-pill"].textContent = status.STATE || (mode === "replay" ? "REPLAY" : "VIEW ONLY");
     elements["profile-pill"].textContent = `PROFILE ${status.MODE || status.PROFILE?.split("/").pop()?.replace(".yaml", "").toUpperCase() || "—"}`;
@@ -757,7 +788,8 @@ async function refreshStatus() {
     }
     const recording = status.STATE === "RECORDING";
     elements["recording-banner"].classList.toggle("hidden", !recording);
-    elements["mode-pill"].className = recording ? "pill danger" : "pill";
+    const notReady = ["STARTING", "DEGRADED", "STOPPED"].includes(status.STATE);
+    elements["mode-pill"].className = recording ? "pill danger" : notReady ? "pill warning" : "pill";
     if (recording) {
       const now = Date.now() / 1000;
       const started = Number(status.STARTED_EPOCH) || now;
@@ -776,6 +808,7 @@ async function refreshStatus() {
     }
   } catch (error) {
     elements["control-state"].textContent = "UNREACHABLE";
+    elements["optics-stat"].textContent = "Exposure —";
   }
 }
 
@@ -808,17 +841,40 @@ function setMutationAvailability(available) {
 async function refreshLease() {
   try {
     await api("/api/v1/lease", { method: "POST", quiet: true });
-    if (!controllerActive) setMessage("Controller lease acquired. Mutating controls are active.");
     controllerActive = true;
     elements["controller-pill"].textContent = "CONTROLLER";
-    elements["controller-pill"].className = "pill";
+    elements["controller-pill"].className = "pill controller-active";
+    elements["controller-pill"].title = "This browser controls the rig";
   } catch (error) {
     controllerActive = false;
-    elements["controller-pill"].textContent = "READ ONLY";
-    elements["controller-pill"].className = "pill warning";
+    elements["controller-pill"].textContent = error.status === 423 ? "READ ONLY" : "CONTROL ERROR";
+    elements["controller-pill"].className = "pill controller-inactive";
+    elements["controller-pill"].title = error.message;
+  }
+  const takeover = document.getElementById("take-control");
+  if (takeover) {
+    takeover.classList.toggle("hidden", controllerActive || mode !== "live");
+    takeover.disabled = commandBusy;
   }
   if (!commandBusy) setMutationAvailability(controllerActive);
 }
+
+document.getElementById("take-control")?.addEventListener("click", async (event) => {
+  if (commandBusy) return;
+  const button = event.currentTarget;
+  commandBusy = true;
+  button.disabled = true;
+  try {
+    await api("/api/v1/lease/takeover", { method: "POST" });
+    await refreshLease();
+  } catch (error) {
+    setMessage(error.message, true);
+  } finally {
+    commandBusy = false;
+    button.disabled = false;
+    setMutationAvailability(controllerActive);
+  }
+});
 
 elements["record-start"].addEventListener("click", () =>
   control("/api/v1/live/record-start", "Starting lossless recording"));
