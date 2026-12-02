@@ -54,13 +54,42 @@ zed_ros_check_calibration
 zed_ros_source_environment
 zed_ros_require_no_owner
 
+# Camera-ID input may resolve to an older SDK virtual serial. Explicitly load
+# the reviewed OpenCV calibration for live capture rather than trusting that
+# serial's settings file. Keep replay profiles unchanged (SVO embeds calibration).
+LIVE_CALIBRATION="$ROOT/calibration/active/zed_calibration_${VIRTUAL_SERIAL}.yml"
+expected_calibration=937aef4a4b8735a582a624539faa7211d95cb98710ea5c9ac9467493352e69f0
+[[ -r "$LIVE_CALIBRATION" ]] || { echo "Missing live calibration: $LIVE_CALIBRATION" >&2; exit 1; }
+[[ "$(sha256sum "$LIVE_CALIBRATION" | awk '{print $1}')" == "$expected_calibration" ]] || {
+  echo "Live OpenCV calibration checksum mismatch: $LIVE_CALIBRATION" >&2
+  exit 1
+}
+live_state="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/zed-live-calibration"
+mkdir -p "$live_state"
+chmod 0700 "$live_state"
+LIVE_PROFILE="$live_state/profile.yaml"
+python3 - "$PROFILE" "$LIVE_CALIBRATION" "$LIVE_PROFILE" <<'PY'
+import os
+import sys
+import yaml
+source, calibration, destination = sys.argv[1:]
+with open(source) as handle:
+    profile = yaml.safe_load(handle)
+general = profile['/**']['ros__parameters'].setdefault('general', {})
+general['optional_opencv_calibration_file'] = calibration
+temporary = destination + '.tmp'
+with open(temporary, 'w') as handle:
+    yaml.safe_dump(profile, handle, sort_keys=False)
+os.replace(temporary, destination)
+PY
+
 command=(
-  ros2 launch zed_wrapper zed_camera.launch.py
+  ros2 launch "$ROOT/scripts/zed_live.launch.py"
   camera_model:=virtual
   camera_name:=zed
   "serial_numbers:=[]"
   "camera_ids:=[$LEFT_CAMERA_ID,$RIGHT_CAMERA_ID]"
-  "ros_params_override_path:=$PROFILE"
+  "ros_params_override_path:=$LIVE_PROFILE"
   publish_urdf:=true
   publish_tf:=false
   publish_map_tf:=false
@@ -86,6 +115,7 @@ echo "  Virtual:     $VIRTUAL_SERIAL"
 echo "  Native:      ${WIDTH}x${HEIGHT} @ ${FPS} FPS"
 echo "  Depth:       NEURAL"
 echo "  Profile:     $PROFILE"
+echo "  Calibration: $LIVE_CALIBRATION"
 echo "  ROS domain:  $ROS_DOMAIN_ID"
 echo "  Middleware:  $RMW_IMPLEMENTATION"
 echo

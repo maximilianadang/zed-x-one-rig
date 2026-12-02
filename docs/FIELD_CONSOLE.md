@@ -206,7 +206,9 @@ check. That direct storage evidence is authoritative. The aggregate ROS
 `/diagnostics` topic is not used as a startup gate because a one-shot diagnostic
 sample can omit the SVO status and report `UNKNOWN` while the SDK is actively
 writing valid frames. `s` still performs strict SVO2 metadata and frame-count
-validation before giving the file its final `.svo2` name.
+validation before giving the file its final `.svo2` name. The SDK's synthesized
+virtual serial is not a validation gate and need not match the active calibration
+identifier. This does not change the calibration used for capture.
 
 The shipped RViz layout keeps controls at left, the point cloud in the center,
 and visible RGB and Depth image docks stacked at right. If a prior RViz user

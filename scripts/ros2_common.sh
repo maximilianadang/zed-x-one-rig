@@ -57,12 +57,29 @@ zed_ros_check_calibration() {
 
 zed_ros_check_hardware_identity() {
   local require_available="${1:-false}"
-  local explorer role serial camera_id port i2c_path block
-  explorer="$(ZED_Explorer --all 2>&1)" || {
+  local explorer role serial camera_id port i2c_path block attempt result
+  for attempt in 1 2; do
+    result=0
+    explorer="$(timeout 15s ZED_Explorer --all 2>&1)" || result=$?
+    if ((attempt == 1)) && { ((result == 124)) ||
+      grep -Eq 'Cannot create camera provider|openSocketConnection' <<<"$explorer"; }; then
+      echo "Camera provider is not responding yet; retrying inventory once..." >&2
+      sleep 2
+      continue
+    fi
+    break
+  done
+  if ((result != 0)); then
     echo "Could not read the ZED hardware inventory." >&2
+    ((result != 124)) || echo "Camera provider did not answer within 15 seconds." >&2
     printf '%s\n' "$explorer" >&2
     return 1
-  }
+  fi
+  if ! grep -Fq 'S/N :' <<<"$explorer"; then
+    echo "Camera inventory is unavailable: no ZED cameras were returned. This is not an identity mismatch." >&2
+    printf '%s\n' "$explorer" >&2
+    return 1
+  fi
 
   for role in left right; do
     if [[ "$role" == left ]]; then
@@ -101,6 +118,7 @@ zed_ros_camera_owners() {
     $1 != self &&
     ($2 ~ /^(ZED_Media_Server|ZED_Depth_Viewer|ZED_Studio|zed_virtual_stereo_recorder|zed_stereo_calibration|zed_reprojection_viewer)$/ ||
      $0 ~ /[z]ed_wrapper.*zed_camera\.launch\.py/ ||
+     $0 ~ /[z]ed_live\.launch\.py/ ||
      $0 ~ /[z]ed_camera_component/) {print}
   '
 }

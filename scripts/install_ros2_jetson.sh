@@ -142,6 +142,8 @@ else
   printf '%s\n' "$ZED_ROS_WRAPPER_COMMIT" >"$marker"
 fi
 
+python3 "$ROOT/scripts/patch_zed_wrapper.py" "$source_dir"
+
 if [[ -r "$HOME/.ros/rosdep/sources.cache/index" ]]; then
   echo "Checking wrapper dependencies without making additional changes"
   rosdep check --from-paths "$source_dir" --ignore-src --rosdistro "$ROS_DISTRO"

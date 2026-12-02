@@ -27,6 +27,7 @@ command -v "$NODE" >/dev/null 2>&1 || {
 "$NODE" --check "$ROOT/web/cloud_worker.js"
 "$NODE" "$ROOT/tests/web/test_protocol.mjs"
 "$NODE" "$ROOT/tests/web/test_depth_worker.mjs"
+"$NODE" "$ROOT/tests/web/test-optics.cjs" "$ROOT/web/app.js"
 "$NODE" "$ROOT/tests/web/test_cloud_codec.mjs"
 TEMPORARY="$(mktemp -d)"
 mkdir -p "$TEMPORARY/draco3d"

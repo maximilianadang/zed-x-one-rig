@@ -85,6 +85,8 @@ The viewing computer may run current macOS or Linux. It needs:
 - a current Safari, Chromium, Chrome, Firefox, or Edge with WebGL2, Web Workers,
   and `DecompressionStream("deflate")`;
 - OpenSSH;
+- Python 3.10 or newer on the launching workstation (standard library only);
+- curl (used by the launcher to verify the authenticated connection);
 - this repository's scripts;
 - noninteractive SSH key access to the Jetson.
 
@@ -189,7 +191,8 @@ Add `--no-open` to print the URL without opening a browser. Local mode returns
 to the prompt while the session continues. Closing the browser does **not**
 finalize recording or stop cameras: use Stop/Save and the safe stop control.
 Do not combine `--local` with `--jetson`, `--remote-root`, or `--local-port`;
-the gateway's reported port is used directly.
+the gateway's reported port is used directly. Sharing options are workstation
+mode only and also cannot be combined with `--local`.
 
 On the Mac/Linux viewing computer:
 
@@ -247,6 +250,63 @@ kept in the URL fragment so refreshing the same tab reconnects even when
 browser session storage is unavailable. Fragments are not sent with ordinary
 HTTP requests. The token is not stored in the repository or persistent browser
 storage.
+
+Use the launcher's printed URL: the workstation port can differ from the
+Jetson gateway port. The launcher retries occupied automatic local ports and
+checks authenticated gateway health through SSH before reporting readiness.
+An explicitly requested busy `--local-port` produces an error. A manually
+created tunnel must forward to the actual Jetson gateway port (normally 8765);
+forwarding local 8766 to remote 8766 will not reach a gateway on remote 8765.
+If SSH disconnects, rerun the launcher to attach to the existing rig session.
+
+## Share from the viewing workstation
+
+Tailscale is the preferred sharing path. On the viewing workstation:
+
+```bash
+./scripts/zed_web_console.sh --jetson dusty@10.77.0.1 --share
+```
+
+`--share` discovers the workstation's connected Tailscale IPv4 address and
+hostname, binds the relay only to that address, and prints complete authenticated
+browser links for both names. Other viewers must be authorized on the same
+Tailscale network. This avoids depending on the Wi-Fi network allowing direct
+client-to-client traffic. It starts no separate persistent service; the sharing
+process belongs to the launcher in your terminal. If Tailscale is disconnected,
+the command explains the problem instead of silently sharing on Wi-Fi.
+
+Discovery, address selection, URL formatting and startup reporting use
+`network_access.py`, maintained byte-for-byte identically in this repository
+and `networked_sensors`, with matching regression tests. Both launchers use
+`--share` for Tailscale-only binding. Neither repository depends on the other;
+ZED's adapter additionally supplies the SSH-tunnel address and access-token
+fragment to the same reporter.
+
+To let other computers open the console with only a browser, add the viewing
+workstation's explicit LAN IPv4 address (Python 3 is required on that workstation):
+
+```bash
+./scripts/zed_web_console.sh --jetson dusty@10.77.0.1 --share-host WORKSTATION_LAN_IPV4
+```
+
+The launcher prints a shared access link on port 8766 (`--share-port` overrides
+it). Copy the **complete link including its token fragment** to other viewers.
+They can view streams and take control of an idle rig using the normal controls.
+The token is still required; the relay never supplies missing credentials.
+Only requests for the selected listener and its own browser Origin are accepted.
+
+Keep at least one sharing launcher running. Closing a launcher stops its own
+relay (if any) and SSH tunnel, while Jetson capture/recording continues independently. The computers
+must be able to reach one another; a Wi-Fi network with client isolation can
+prevent access even when they share an SSID. After changing networks, launch
+again with the new workstation address. Each extra full viewer adds a separate
+copy of preview traffic; no additional depth computation or re-encoding occurs.
+
+Repeated sharing launches reuse an existing listener only after verifying its
+gateway identity and the current gateway token. They never kill an unrelated
+process to free the port. If the original sharing launcher closes, a remaining
+sharing launcher restores the relay through its own tunnel. If the port belongs
+to a different or unhealthy service, use `--share-port` or close that service.
 
 ## Browser layout and controls
 

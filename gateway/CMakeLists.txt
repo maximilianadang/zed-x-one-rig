@@ -7,7 +7,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rcl_interfaces REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
 find_package(Boost 1.74 REQUIRED)
 find_package(Threads REQUIRED)
 
@@ -15,7 +17,9 @@ add_executable(zed_web_gateway src/main.cpp)
 ament_target_dependencies(
   zed_web_gateway
   rclcpp
+  rcl_interfaces
   sensor_msgs
+  diagnostic_msgs
 )
 target_link_libraries(
   zed_web_gateway

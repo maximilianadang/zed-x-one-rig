@@ -155,7 +155,6 @@ validate_svo() {
     return 1
   }
   grep -q 'SVO Infos : SVO v 2' <<<"$info" || return 1
-  grep -q "ZED Serial Number :  $VIRTUAL_SERIAL" <<<"$info" || return 1
   frames="$(sed -n 's/^Number of Frames :  *//p' <<<"$info" | head -n1)"
   fps="$(sed -n 's/^Framerate :  *//p' <<<"$info" | head -n1)"
   [[ "$frames" =~ ^[1-9][0-9]*$ && "$fps" =~ ^[1-9][0-9]*$ ]] || return 1

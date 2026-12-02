@@ -7,7 +7,9 @@
   <license>Proprietary</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>rclcpp</depend>
+  <depend>rcl_interfaces</depend>
   <depend>sensor_msgs</depend>
+  <depend>diagnostic_msgs</depend>
   <export>
     <build_type>ament_cmake</build_type>
   </export>
